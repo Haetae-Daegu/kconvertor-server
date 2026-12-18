@@ -44,22 +44,24 @@ FLASK_RUN_HOST=0.0.0.0
 FLASK_RUN_PORT=5000
 DATABASE_URL=postgresql://user:password@host/dbname
 EXCHANGE_RATE_API_KEY=your_api_key
+GOOGLE_CLIENT_ID=your_oauth_client_id.apps.googleusercontent.com
 ```
 
 Replace the placeholder values with your actual configuration.
 
 ### 4. Setup the database
 
+Start Postgres (only the `db` service from `docker-compose.yml`), then create the tables from the existing migrations:
+
 ```bash
-# Initialize Alembic (if not already done)
-alembic init migrations
-
-# Create a new migration
-alembic revision --autogenerate -m "Initial migration"
-
-# Apply migrations
-alembic upgrade head
+docker compose up -d db       # Postgres on localhost:5432
+uv run alembic upgrade head   # creates or updates the tables
 ```
+
+When Flask runs on your machine, the database host is `localhost`: set `DB_HOST=localhost` in `.env`.
+Inside Docker Compose it is the service name, `db`.
+
+Alembic is already set up. Do not run `alembic init` or create an "initial migration": see [Database Migrations with Alembic](#database-migrations-with-alembic).
 
 ### 5. Start the server
 
@@ -112,25 +114,49 @@ docker-compose down
 
 ## Database Migrations with Alembic
 
-This project uses Alembic for database migrations.
+This project uses Alembic for database migrations. The schema is versioned in `migrations/versions/`.
 
 ### Configuration
 
-1. Create an `alembic.ini` file based on the provided template (don't commit this file)
-2. Update the `sqlalchemy.url` in alembic.ini or use environment variables
+- `alembic.ini` is committed and holds no secrets: do not edit it to add a database URL.
+- The database URL comes from `DATABASE_URL`. `migrations/env.py` loads the `.env` at the root of the project when you run `alembic` from your machine.
+- In Docker, `entrypoint.sh` runs `alembic upgrade head` each time the app container starts.
 
-### Common Commands
+### Changing the schema
 
 ```bash
-# Create a new migration
-alembic revision --autogenerate -m "Description of changes"
+# 1. Bring your local database up to date
+uv run alembic upgrade head
 
-# Apply all pending migrations
-alembic upgrade head
+# 2. Edit a model in app/models/, then generate a revision
+uv run alembic revision --autogenerate -m "add google_id to users"   # or: ./scripts/migrate.sh "add google_id to users"
 
-# Revert to a previous migration
-alembic downgrade -1
+# 3. Review the generated file in migrations/versions/, then apply it and test
+uv run alembic upgrade head
+
+# 4. Check that the downgrade works
+uv run alembic downgrade -1 && uv run alembic upgrade head
 ```
+
+Autogenerate can miss or get wrong:
+
+- renames: it sees a drop plus an add, so the data is lost;
+- server defaults;
+- data migrations;
+- `NOT NULL` columns on tables that already have rows: add a `server_default`.
+
+Commit the model change and the revision file in the same PR.
+Back up the database before deploying a migration that drops or alters columns.
+
+### Existing database that was never stamped
+
+If the app container stops with "tables exist but the database is not stamped by Alembic", mark the database as already at the baseline. Run this once:
+
+```bash
+docker compose run --rm --entrypoint alembic app stamp 0001_baseline
+```
+
+See `docs/RUNBOOK.md`, "Database migrations", for the full procedure (backup and drift check).
 
 ## Environment Variables
 
